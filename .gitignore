@@ -8,8 +8,8 @@ dist/
 venv/
 
 .env
-data/
-state/
+/data/
+/state/
 *.parquet
 
 .pytest_cache/
