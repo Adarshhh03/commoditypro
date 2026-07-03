@@ -22,13 +22,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from run_backtest import load_symbol_data  # noqa: E402
-
 from alpha_engine.backtest.engine import BacktestConfig  # noqa: E402
 from alpha_engine.backtest.montecarlo import block_bootstrap_sharpe, trade_bootstrap  # noqa: E402
 from alpha_engine.backtest.walkforward import walk_forward  # noqa: E402
 from alpha_engine.config import get_settings  # noqa: E402
 from alpha_engine.data.store import ParquetStore  # noqa: E402
+from run_backtest import load_symbol_data  # noqa: E402
 
 log = logging.getLogger("validation")
 
