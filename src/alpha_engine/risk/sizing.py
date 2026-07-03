@@ -30,6 +30,10 @@ class SizingInputs:
     avg_win_r: float | None = None
     avg_loss_r: float | None = None
     kelly_cap: float = 0.25
+    # capital profile: hard notional band per trade. Preservation first —
+    # the cap always binds; the floor only warns (we never size UP to it).
+    max_notional_usd: float = 2000.0
+    min_notional_usd: float = 1000.0
 
 
 def kelly_fraction(win_rate: float, avg_win_r: float, avg_loss_r: float) -> float:
@@ -63,7 +67,20 @@ def position_size(inp: SizingInputs) -> tuple[float, dict[str, float]]:
         kelly_mult = float(np.clip(f_used / (inp.risk_per_trade_pct / 100), 0.0, 1.0))
 
     qty = base_qty * vol_mult * kelly_mult
+
+    # notional band: cap is a hard limit; a sub-floor size is allowed
+    # (capital preservation beats hitting a notional target) but flagged.
+    notional_mult = 1.0
+    notional = qty * inp.entry
+    if inp.max_notional_usd > 0 and notional > inp.max_notional_usd:
+        notional_mult = inp.max_notional_usd / notional
+        qty *= notional_mult
+        notional = qty * inp.entry
+    below_floor = float(inp.min_notional_usd > 0 and notional < inp.min_notional_usd)
+
     return qty, {
         "risk_amount": risk_amount, "base_qty": base_qty,
         "vol_mult": vol_mult, "kelly_mult": kelly_mult,
+        "notional_mult": notional_mult, "notional_usd": notional,
+        "below_notional_floor": below_floor,
     }

@@ -93,9 +93,19 @@ alerts/      Telegram formatter (entry/stop/target/R:R/size/regime/scores/why)
 dashboard/   FastAPI ops view: regimes, budget, risk state, health
 ml/          OPTIONAL meta-labeling veto filter (logistic, calibrated,
              purged-CV validated); ships disabled until it beats baseline
+intel/       research platform: append-only Trade Intelligence DB (UUID +
+             version history per trade), lifecycle analytics (MFE/MAE),
+             post-trade forensics, FDR-controlled pattern discovery,
+             factor attribution (IC/stability/decay/redundancy), strategy
+             scorecard + statistical suspension governor, paper tracker,
+             trade replay, alpha lab (gated hypothesis evaluation →
+             human-review proposals), monthly research reports
 ```
 
-Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). The
+closed-loop research platform (how the engine learns from every trade
+without ever auto-modifying production logic) is documented in
+[`docs/RESEARCH_PLATFORM.md`](docs/RESEARCH_PLATFORM.md).
 
 ## Configuration
 

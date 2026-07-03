@@ -68,6 +68,16 @@ class Settings(BaseSettings):
     dashboard_host: str = "0.0.0.0"
     dashboard_port: int = 8080
 
+    # --- capital profile (per-trade notional band, USD) -----------------------
+    max_notional_usd: float = Field(default=2000.0, ge=0)
+    min_notional_usd: float = Field(default=1000.0, ge=0)
+
+    # --- research platform ------------------------------------------------------
+    intel_db_path: Path = Field(default=Path("state/trade_intel.sqlite"))
+    proposals_dir: Path = Field(default=Path("state/proposals"))
+    governor_window: int = Field(default=100, ge=10)
+    governor_min_trades: int = Field(default=30, ge=10)
+
     # --- optional ML meta-filter (disabled until validated on real data) ------
     ml_filter_enabled: bool = False
 

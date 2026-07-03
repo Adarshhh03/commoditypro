@@ -91,9 +91,13 @@ def test_state_roundtrip():
 
 
 def test_fixed_fractional_base():
+    # notional band disabled here: this test pins the pure fixed-fractional
+    # formula; the $1-2k capital-profile cap is covered in
+    # test_alphalab_and_report.py::test_notional_cap_binds
     qty, diag = position_size(SizingInputs(
         equity=10_000, entry=100.0, stop=98.0, risk_per_trade_pct=1.0,
         instrument_annual_vol=0.10, annual_vol_target=0.12,
+        max_notional_usd=0.0, min_notional_usd=0.0,
     ))
     # $100 risk over $2 stop distance = 50 units; vol under target -> no cut
     assert qty == pytest.approx(50.0)

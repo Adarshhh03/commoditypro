@@ -34,6 +34,10 @@ from ..data.fred import fetch_macro_series
 from ..data.store import ParquetStore
 from ..ensemble import SignalBudget
 from ..instruments import get_instrument
+from ..intel.db import TradeIntelDB
+from ..intel.paper import PaperTracker
+from ..intel.scorecard import Governor
+from ..intel.snapshot import build_signal_snapshot
 from ..macro.score import MacroInputs, score_instrument
 from ..risk.limits import RiskConfig, RiskManager
 from ..risk.sizing import SizingInputs, position_size
@@ -59,6 +63,7 @@ class LiveEngine:
         self._macro_inputs = MacroInputs()
         self._macro_refreshed: float = 0.0
         self._stop = asyncio.Event()
+        self.intel = TradeIntelDB(settings.intel_db_path)
         self._load_state()
 
     # ------------------------------------------------------------------ state
@@ -84,6 +89,12 @@ class LiveEngine:
             self.risk = RiskManager.from_state(raw["risk"], risk_cfg) if "risk" in raw else RiskManager(
                 config=risk_cfg, equity=self.settings.account_equity
             )
+            self.paper = PaperTracker.from_state(raw.get("paper", {}), self.intel)
+            self.governor = Governor.from_state(
+                raw.get("governor", {}),
+                window=self.settings.governor_window,
+                min_trades=self.settings.governor_min_trades,
+            )
             log.info("restored state from %s", self.state_path)
         else:
             self.budget = SignalBudget(
@@ -91,13 +102,19 @@ class LiveEngine:
                 cooldown_hours=self.settings.per_symbol_cooldown_hours,
             )
             self.risk = RiskManager(config=risk_cfg, equity=self.settings.account_equity)
+            self.paper = PaperTracker(self.intel)
+            self.governor = Governor(
+                window=self.settings.governor_window,
+                min_trades=self.settings.governor_min_trades,
+            )
 
     def _save_state(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps({
             "budget": self.budget.to_state(), "risk": self.risk.to_state(),
+            "paper": self.paper.to_state(), "governor": self.governor.to_state(),
             "saved_at": datetime.now(timezone.utc).isoformat(),
-        }))
+        }, default=str))
 
     # ------------------------------------------------------------------ data
 
@@ -175,9 +192,19 @@ class LiveEngine:
                 "overlay": regime_row["overlay"], "as_of": str(data.df.index[i]),
             }
 
+            # advance open paper trades with the newly completed bars
+            closed = self.paper.update(symbol, data.df, data.features["atr"])
+            if closed:
+                self._on_paper_closes(now)
+
             macro = score_instrument(get_instrument(symbol), self._macro_inputs, now)
             scored = self.router.evaluate(data, i, macro)
             if scored is None or scored.vetoed:
+                continue
+            if not self.governor.allows(scored.signal.strategy):
+                log.warning("%s signal from suspended strategy %s dropped (%s)",
+                            symbol, scored.signal.strategy,
+                            self.governor.suspended.get(scored.signal.strategy, ""))
                 continue
             if scored.conviction < self.settings.min_conviction:
                 log.info("%s candidate below conviction gate (%.0f < %.0f)",
@@ -190,12 +217,14 @@ class LiveEngine:
 
             sig = scored.signal
             rv = data.features["rv"].iloc[i]
-            qty, _ = position_size(SizingInputs(
+            qty, sizing_diag = position_size(SizingInputs(
                 equity=self.risk.equity, entry=sig.entry, stop=sig.stop,
                 risk_per_trade_pct=self.settings.risk_per_trade_pct,
                 instrument_annual_vol=float(rv) if pd.notna(rv) else 0.0,
                 annual_vol_target=self.settings.annual_vol_target_pct / 100,
                 kelly_cap=self.settings.kelly_cap,
+                max_notional_usd=self.settings.max_notional_usd,
+                min_notional_usd=self.settings.min_notional_usd,
             ))
             risk_amount = qty * abs(sig.entry - sig.stop)
             ok, reason = self.risk.can_open(symbol, risk_amount, [], [], now)
@@ -212,13 +241,37 @@ class LiveEngine:
             )
             sent = await self.alerter.send(text)
             self.budget.commit(sig)
+
+            # every alert becomes a research sample: full snapshot + paper tracking
+            snapshot = build_signal_snapshot(
+                data, i, scored, macro,
+                sizing=sizing_diag,
+                account={"equity": self.risk.equity, "risk_amount": risk_amount,
+                         "risk_pct": self.settings.risk_per_trade_pct},
+                execution={"alert_sent": bool(sent),
+                           "assumed_slippage_bps": self.settings.slippage_bps,
+                           "assumed_fee_bps": self.settings.taker_fee_bps},
+            )
+            trade_id = self.intel.new_trade(snapshot, stage="signal")
+            self.paper.open_trade(trade_id, snapshot, qty)
+
             self.status["signals_sent"] += int(sent)
             self._save_state()
-            log.info("signal sent: %s %s conviction=%.0f",
-                     "LONG" if sig.direction > 0 else "SHORT", symbol, scored.conviction)
+            log.info("signal sent: %s %s conviction=%.0f trade_id=%s",
+                     "LONG" if sig.direction > 0 else "SHORT", symbol,
+                     scored.conviction, trade_id[:8])
 
         self.status["last_cycle"] = datetime.now(timezone.utc).isoformat()
+        self.status["open_paper_trades"] = len(self.paper.open)
+        self.status["suspended_strategies"] = dict(self.governor.suspended)
         self._heartbeat()
+
+    def _on_paper_closes(self, now: pd.Timestamp) -> None:
+        """After paper closes: refresh the governor from the intel DB and
+        persist. Suspension is a risk control; it never adds logic."""
+        records = [v.payload for v in self.intel.latest_all(stage="forensics")]
+        self.governor.refresh(records, now.isoformat())
+        self._save_state()
 
     def _heartbeat(self) -> None:
         self.heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
